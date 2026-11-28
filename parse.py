@@ -1987,8 +1987,8 @@ def _protected_transaction_ids():
         values = load_json(RULES / name, [])
         if isinstance(values, list):
             protected.update(str(value) for value in values)
-    for name in ("trip_flags.json", "trip_members.json", "txn_overrides.json",
-                 "desc_overrides.json", "amortize.json"):
+    for name in ("trip_flags.json", "trip_members.json", "trip_leg_members.json",
+                 "txn_overrides.json", "desc_overrides.json", "amortize.json"):
         values = load_json(RULES / name, {})
         if isinstance(values, dict):
             protected.update(str(value) for value in values)

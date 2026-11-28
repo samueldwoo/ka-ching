@@ -128,6 +128,10 @@ travel spend is tracked in two dimensions at once.
   manual toggle always overrides inference.
 - **＋ New trip** — create a custom trip (e.g. "Big Sur road trip") and assign any
   transactions to it.
+- **Trip legs** — keep a multi-stop itinerary as one trip while breaking its
+  transactions into named legs. Optional date ranges provide automatic assignment;
+  per-row Leg controls handle bookings, shared costs, and other exceptions. Each leg
+  has its own spend/category summary and filters the parent card in place.
 - **Category bar or legend** — filter an individual trip to one or more
   categories. Choose **Custom order** to drag trip cards by the `⠿` handle (or focus
   a handle and use `↑`/`↓`).
@@ -239,6 +243,7 @@ repository to another browser or device.
 | Set a budget | Budgets tab |
 | Plan how much to invest | Budgets → auto-invest planner |
 | Track a vacation's cost | Trips tab (auto) or ＋ New trip |
+| Split one trip into destinations | Trips tab → ＋ Add leg |
 | Import a new statement layout | Header → Imports |
 | Handle a fronted group expense | Select rows → ⧉ Group these |
 | Smooth out a big annual charge | ⋯ → Amortize, then ～ Smooth |

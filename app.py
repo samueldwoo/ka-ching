@@ -246,6 +246,8 @@ _DATA_RESPONSE_FILES = (
     ("rules/groups.json", []),
     ("trips.json", []),
     ("rules/trip_members.json", {}),
+    ("rules/trip_legs.json", {}),
+    ("rules/trip_leg_members.json", {}),
     ("rules/invest.json", {}),
     ("balances.json", {}),
     ("meta.json", {}),
@@ -289,6 +291,8 @@ def _cached_data_response():
                 "groups": load("rules/groups.json", []),
                 "trips": load("trips.json", []),
                 "trip_members": load("rules/trip_members.json", {}),
+                "trip_legs": load("rules/trip_legs.json", {}),
+                "trip_leg_members": load("rules/trip_leg_members.json", {}),
                 "invest_plan": load("rules/invest.json", {}),
                 "balances": load("balances.json", {}),
                 "meta": load("meta.json", {}),
@@ -1512,6 +1516,21 @@ def ep_trip_delete(payload):
     if tid in exp:
         exp.pop(tid, None)
         save_rules("expected_reimb.json", exp)
+    legs = _trip_leg_rules()
+    if tid in legs:
+        removed_leg_ids = {
+            str(leg.get("id"))
+            for leg in legs.pop(tid, [])
+            if isinstance(leg, dict) and leg.get("id")
+        }
+        save_rules("trip_legs.json", legs)
+        leg_members = load("rules/trip_leg_members.json", {})
+        leg_members = {
+            txn_id: leg_id
+            for txn_id, leg_id in leg_members.items()
+            if str(leg_id) not in removed_leg_ids
+        }
+        save_rules("trip_leg_members.json", leg_members)
     return {"ok": True}
 
 
@@ -1529,7 +1548,11 @@ def ep_trip_assign(payload):
               404, "trip not found")
     tm = load("rules/trip_members.json", {})
     tf = load("rules/trip_flags.json", {})
+    leg_members = load("rules/trip_leg_members.json", {})
     for i in ids:
+        # A leg belongs to one parent trip. Moving or unassigning a transaction
+        # must not leave it pointing at a leg from the previous trip.
+        leg_members.pop(i, None)
         if trip_id:
             tm[i] = trip_id
             tf[i] = True          # assigning implies it's a trip
@@ -1537,7 +1560,169 @@ def ep_trip_assign(payload):
             tm.pop(i, None)       # un-assign; leave auto trip-flag as-is
     save_rules("trip_members.json", tm)
     save_rules("trip_flags.json", tf)
+    save_rules("trip_leg_members.json", leg_members)
     return {"ok": True}
+
+
+def _trip_leg_rules():
+    legs = load("rules/trip_legs.json", {})
+    _need(isinstance(legs, dict), 500, "trip_legs.json must be an object")
+    return legs
+
+
+def _manual_trip_exists(trip_id):
+    trips = load("rules/manual_trips.json", [])
+    return any(
+        isinstance(trip, dict) and str(trip.get("id")) == trip_id
+        for trip in trips
+    )
+
+
+def _trip_leg_for(legs, trip_id, leg_id):
+    records = legs.get(trip_id, [])
+    _need(isinstance(records, list), 500, "trip leg records must be a list")
+    return next(
+        (
+            leg for leg in records
+            if isinstance(leg, dict) and str(leg.get("id")) == leg_id
+        ),
+        None,
+    )
+
+
+def ep_trip_leg_save(payload):
+    """Create or edit one named leg inside a stable manual trip."""
+    trip_id = _string(payload, "trip_id")
+    leg_id = _string(payload, "id")
+    name = _string(payload, "name")
+    start_raw = _string(payload, "start")
+    end_raw = _string(payload, "end")
+    _need(trip_id and name, 400, "need trip_id and name")
+    _need(_manual_trip_exists(trip_id), 404, "trip not found")
+    _need(bool(start_raw) == bool(end_raw), 400,
+          "start and end dates must be provided together")
+    start = _iso_date(start_raw, "start") if start_raw else ""
+    end = _iso_date(end_raw, "end") if end_raw else ""
+    _need(not start or start <= end, 400, "start must be on or before end")
+
+    legs = _trip_leg_rules()
+    records = legs.setdefault(trip_id, [])
+    _need(isinstance(records, list), 500, "trip leg records must be a list")
+    current = _trip_leg_for(legs, trip_id, leg_id) if leg_id else None
+    if leg_id:
+        _need(current is not None, 404, "trip leg not found")
+    else:
+        leg_id = "leg" + hashlib.sha1(
+            (trip_id + name + uuid.uuid4().hex).encode()
+        ).hexdigest()[:12]
+        current = {"id": leg_id}
+        records.append(current)
+
+    _need(not any(
+        other is not current
+        and isinstance(other, dict)
+        and str(other.get("name") or "").strip().casefold() == name.casefold()
+        for other in records
+    ), 400, "trip leg names must be unique within a trip")
+    if start:
+        for other in records:
+            if other is current or not isinstance(other, dict):
+                continue
+            other_start = str(other.get("start") or "")
+            other_end = str(other.get("end") or "")
+            if other_start and other_end and start <= other_end and other_start <= end:
+                raise ApiError(
+                    400,
+                    f"date range overlaps {other.get('name') or 'another trip leg'}",
+                )
+
+    current.clear()
+    current.update({"id": leg_id, "name": name})
+    if start:
+        current.update({"start": start, "end": end})
+    save_rules("trip_legs.json", legs)
+    return {"ok": True, "id": leg_id}
+
+
+def ep_trip_leg_delete(payload):
+    trip_id = _string(payload, "trip_id")
+    leg_id = _string(payload, "id")
+    _need(trip_id and leg_id, 400, "need trip_id and id")
+    legs = _trip_leg_rules()
+    records = legs.get(trip_id, [])
+    _need(isinstance(records, list), 500, "trip leg records must be a list")
+    kept = [
+        leg for leg in records
+        if not isinstance(leg, dict) or str(leg.get("id")) != leg_id
+    ]
+    _need(len(kept) != len(records), 404, "trip leg not found")
+    if kept:
+        legs[trip_id] = kept
+    else:
+        legs.pop(trip_id, None)
+    save_rules("trip_legs.json", legs)
+
+    members = load("rules/trip_leg_members.json", {})
+    _need(isinstance(members, dict), 500,
+          "trip_leg_members.json must be an object")
+    save_rules("trip_leg_members.json", {
+        txn_id: assigned
+        for txn_id, assigned in members.items()
+        if str(assigned) != leg_id
+    })
+    return {"ok": True}
+
+
+def ep_trip_leg_assign(payload):
+    """Assign transactions (and their reconciliation siblings) within one trip."""
+    trip_id = _string(payload, "trip_id")
+    leg_id = _string(payload, "leg_id")
+    raw_ids = payload.get("ids", [])
+    _need(trip_id, 400, "need trip_id")
+    _need(isinstance(raw_ids, list), 400, "ids must be a list")
+    ids = list(dict.fromkeys(
+        str(value).strip() for value in raw_ids if str(value).strip()
+    ))
+    _need(ids, 400, "need ids")
+    _need(_manual_trip_exists(trip_id), 404, "trip not found")
+    if leg_id:
+        _need(_trip_leg_for(_trip_leg_rules(), trip_id, leg_id) is not None,
+              404, "trip leg not found")
+
+    ledger = load("categorized.json", [])
+    _need(isinstance(ledger, list), 500, "categorized.json must be a list")
+    by_id = {
+        str(txn.get("id")): txn
+        for txn in ledger
+        if isinstance(txn, dict) and txn.get("id") is not None
+    }
+    _need(all(txn_id in by_id for txn_id in ids), 404,
+          "transaction not found")
+    _need(all(str(by_id[txn_id].get("trip_id") or "") == trip_id
+              for txn_id in ids), 400,
+          "transactions must belong to the selected trip")
+
+    group_ids = {
+        by_id[txn_id].get("group_id")
+        for txn_id in ids
+        if by_id[txn_id].get("group_id")
+    }
+    expanded = set(ids)
+    for txn in ledger:
+        if (isinstance(txn, dict)
+                and txn.get("group_id") in group_ids
+                and str(txn.get("trip_id") or "") == trip_id):
+            expanded.add(str(txn["id"]))
+
+    members = load("rules/trip_leg_members.json", {})
+    _need(isinstance(members, dict), 500,
+          "trip_leg_members.json must be an object")
+    for txn_id in expanded:
+        # Empty is a deliberate "unassigned" override. It must survive a refresh
+        # even when this transaction falls inside a leg's optional date range.
+        members[txn_id] = leg_id
+    save_rules("trip_leg_members.json", members)
+    return {"ok": True, "count": len(expanded)}
 
 
 def ep_suggest_budgets(payload):
@@ -1600,6 +1785,9 @@ POST_ROUTES = {
     "/api/trip_rename":         (ep_trip_rename,         True),
     "/api/trip_delete":         (ep_trip_delete,         True),
     "/api/trip_assign":         (ep_trip_assign,         True),
+    "/api/trip_leg_save":       (ep_trip_leg_save,       True),
+    "/api/trip_leg_delete":     (ep_trip_leg_delete,     True),
+    "/api/trip_leg_assign":     (ep_trip_leg_assign,     True),
     "/api/suggest_budgets":     (ep_suggest_budgets,     False),
     "/api/suggest_invest":      (ep_suggest_invest,      False),
     "/api/paycheck":            (ep_paycheck,            False),

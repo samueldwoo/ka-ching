@@ -3,6 +3,8 @@
 Ka-ching is a local-first personal finance dashboard. It normalizes statement
 exports into one ledger, supports manual transactions and durable corrections,
 and provides spending, cash-flow, trend, trip, budget, and investing views.
+Multi-stop itineraries remain one trip while optional named legs provide separate
+destination totals and transaction filtering.
 
 Your statements and ledger stay on your computer. The server listens only on
 `127.0.0.1`, and the running app makes no outbound requests.

@@ -73,6 +73,17 @@ def test_trip_category_filters_are_keyboard_operable():
     assert ".tripchip{min-height:32px}" in HTML
 
 
+def test_trip_leg_controls_use_native_buttons_and_named_fields():
+    assert '<button class="triplegchip"' in HTML
+    assert 'aria-pressed="${active===leg.id?' in HTML
+    assert 'role="dialog" aria-modal="true" aria-labelledby="tripLegTitle"' in HTML
+    assert 'aria-label="Trip leg for ${esc(x.description)}' in HTML
+    assert 'type="checkbox" class="tlegsel"' in HTML
+    assert 'class="tlegselall"' in HTML
+    assert 'aria-label="Trip leg for selected transactions"' in HTML
+    assert '<button class="minibtn triplegbulkassign"' in HTML
+
+
 def test_custom_trip_order_uses_the_left_drag_handle_only():
     assert "const lead=drag" in HTML
     assert 'class="draghandle"' in HTML

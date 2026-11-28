@@ -144,6 +144,8 @@ and unique across profile types. Back up templates and approvals together.
 | `trip_flags.json` | Manual trip yes/no overrides |
 | `manual_trips.json` | User-created trips |
 | `trip_members.json` | Explicit trip assignments |
+| `trip_legs.json` | Named legs and optional date ranges inside trips |
+| `trip_leg_members.json` | Explicit transaction-to-leg assignments |
 | `budgets.json` | Monthly category budgets |
 | `paycheck.json` | Temporary take-home override |
 | `invest.json` | Investing plan selection |

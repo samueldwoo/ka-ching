@@ -113,6 +113,8 @@ def _ledger():
             agg_date="2026-05-04",
             trip=True,
             trip_id="mtripfixturecoast",
+            trip_leg_id="leg-fixture-harbor",
+            trip_leg_name="Harbor",
         ),
         _transaction(
             "fixture-coast-hotel",
@@ -126,6 +128,8 @@ def _ledger():
             agg_date="2026-05-04",
             trip=True,
             trip_id="mtripfixturecoast",
+            trip_leg_id="leg-fixture-harbor",
+            trip_leg_name="Harbor",
         ),
         _transaction(
             "fixture-coast-meal",
@@ -135,6 +139,8 @@ def _ledger():
             "Dining",
             trip=True,
             trip_id="mtripfixturecoast",
+            trip_leg_id="leg-fixture-downtown",
+            trip_leg_name="Downtown",
             reimbursed=True,
         ),
         _transaction(
@@ -229,6 +235,24 @@ def build_frontend_fixture(source_root, destination):
             "reimbursed": 75,
             "net": 330,
             "by_category": {"Travel": 330, "Dining": 75},
+            "legs": [
+                {
+                    "id": "leg-fixture-harbor", "name": "Harbor",
+                    "start": "2026-05-04", "end": "2026-05-05",
+                    "spend": 330, "count": 2, "reimbursed": 0, "net": 330,
+                    "by_category": {"Travel": 330},
+                },
+                {
+                    "id": "leg-fixture-downtown", "name": "Downtown",
+                    "start": "2026-05-06", "end": "2026-05-07",
+                    "spend": 75, "count": 1, "reimbursed": 75, "net": 0,
+                    "by_category": {"Dining": 75},
+                },
+            ],
+            "unassigned": {
+                "start": None, "end": None, "spend": 0, "count": 0,
+                "reimbursed": 0, "net": 0, "by_category": {},
+            },
         },
         {
             "id": "mtripfixturemountain",
@@ -241,6 +265,12 @@ def build_frontend_fixture(source_root, destination):
             "reimbursed": 0,
             "net": 240,
             "by_category": {"Travel": 180, "Dining": 60},
+            "legs": [],
+            "unassigned": {
+                "start": "2026-06-11", "end": "2026-06-12",
+                "spend": 240, "count": 2, "reimbursed": 0, "net": 240,
+                "by_category": {"Travel": 180, "Dining": 60},
+            },
         },
     ])
 
@@ -295,6 +325,15 @@ def build_frontend_fixture(source_root, destination):
         "fixture-mountain-lodge": "mtripfixturemountain",
         "fixture-mountain-meal": "mtripfixturemountain",
     })
+    _write_json(destination / "rules" / "trip_legs.json", {
+        "mtripfixturecoast": [
+            {"id": "leg-fixture-harbor", "name": "Harbor",
+             "start": "2026-05-04", "end": "2026-05-05"},
+            {"id": "leg-fixture-downtown", "name": "Downtown",
+             "start": "2026-05-06", "end": "2026-05-07"},
+        ],
+    })
+    _write_json(destination / "rules" / "trip_leg_members.json", {})
     _write_json(destination / "rules" / "txn_overrides.json", {})
 
     # Imports is deliberately empty. Import-editor browser tests supply mocked

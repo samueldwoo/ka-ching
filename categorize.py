@@ -249,7 +249,8 @@ def categorize_one(txn, compiled, overrides, mkey=None, fallbacks=None):
 # so the ↩ reimbursement mark, the ✈ trip flag, the ～ amortization, the friendly
 # label, the category override and the trip assignment would all silently vanish.
 _ID_KEYED_OVERLAYS = ("trip_flags.json", "amortize.json", "desc_overrides.json",
-                      "txn_overrides.json", "trip_members.json")
+                      "txn_overrides.json", "trip_members.json",
+                      "trip_leg_members.json")
 
 
 def _rekey_overlays(remap, groups, rows):
@@ -537,6 +538,49 @@ def _place_of(desc):
     return "Trip"
 
 
+def _trip_financials(members):
+    """Return the shared financial summary used by trips and their legs."""
+    dates = sorted(m["date"] for m in members)
+    cats = {}
+    grp_net, grp_cat = {}, {}
+    reimbursed = 0.0
+    deposit_received = 0.0
+    for m in members:
+        c = m.get("group_category") or m["category"]
+        if c in NON_SPEND:
+            deposit_received += m["amount"]
+            continue
+        if m.get("reimbursed"):
+            reimbursed += -m["amount"]
+        gid = m.get("group_id")
+        if gid:
+            grp_net[gid] = grp_net.get(gid, 0) + m["amount"]
+            grp_cat[gid] = c
+        else:
+            cats[c] = cats.get(c, 0) + -m["amount"]
+    for gid, net in grp_net.items():
+        cats[grp_cat[gid]] = cats.get(grp_cat[gid], 0) + -net
+    cats = {c: round(v, 2) for c, v in cats.items() if abs(v) > 0.005}
+    by_category = {
+        key: round(value, 2)
+        for key, value in sorted(cats.items(), key=lambda item: -item[1])
+    }
+    gross = round(sum(cats.values()), 2)
+    net = round(gross - reimbursed, 2)
+    result = {
+        "start": dates[0] if dates else None,
+        "end": dates[-1] if dates else None,
+        "spend": gross,
+        "count": len(members),
+        "reimbursed": round(reimbursed, 2),
+        "net": 0.0 if net == 0 else net,
+        "by_category": by_category,
+    }
+    if deposit_received > 0.005:
+        result["deposit_received"] = round(deposit_received, 2)
+    return result
+
+
 def _trip_summary(tid, name, members):
     """Build one trip summary dict from its member txns; tags the members.
     Grouped members are NETTED together (charge + reimbursements count once) so
@@ -555,11 +599,6 @@ def _trip_summary(tid, name, members):
     expenses are excluded from the Overview spend math (they cancel out — cash
     left, then came back), so only the un-reimbursed remainder (e.g. CHALOSEATAC)
     counts as real spend."""
-    dates = sorted(m["date"] for m in members)
-    cats = {}
-    grp_net, grp_cat = {}, {}
-    reimbursed = 0.0
-    deposit_received = 0.0
     for m in members:
         m["trip_id"] = tid
         m["trip_name"] = name
@@ -571,37 +610,126 @@ def _trip_summary(tid, name, members):
             # renders it as a distinct "reimbursement received" row and auto-fills
             # "Got back $" for reconciliation against the per-expense reimbursed marks.
             m["is_reimbursement_deposit"] = True
-            deposit_received += m["amount"]   # inflow, amount > 0
             continue
         m.pop("is_reimbursement_deposit", None)
-        if m.get("reimbursed"):               # this specific expense was paid back
-            reimbursed += -m["amount"]        # expense amount is negative -> positive
-        gid = m.get("group_id")
-        if gid:                              # accumulate the group's net
-            grp_net[gid] = grp_net.get(gid, 0) + m["amount"]
-            grp_cat[gid] = c
-        else:                                # ungrouped: charges AND friend paybacks
-            cats[c] = cats.get(c, 0) + -m["amount"]   # inflow (amount>0) subtracts
-    for gid, net in grp_net.items():         # a group nets to one figure; a group
-        c = grp_cat[gid]                     # reimbursed into profit reduces its cat
-        cats[c] = cats.get(c, 0) + -net
-    # GROSS per category (charges minus friend paybacks) — shows what the trip
-    # cost, reimbursed or not. Drop cents-level noise.
-    cats = {c: round(v, 2) for c, v in cats.items() if abs(v) > 0.005}
-    by_category = {k: round(v, 2) for k, v in sorted(cats.items(), key=lambda kv: -kv[1])}
-    gross = round(sum(cats.values()), 2)
-    net = round(gross - reimbursed, 2)
     out = {
         "id": tid, "name": name, "manual": tid.startswith("mtrip"),
-        "start": dates[0], "end": dates[-1],
-        "spend": gross, "count": len(members),          # spend = GROSS (per-category total)
-        "reimbursed": round(reimbursed, 2),
-        "net": 0.0 if net == 0 else net,                # true out-of-pocket
-        "by_category": by_category,
+        **_trip_financials(members),
     }
-    if deposit_received > 0.005:                        # an assigned deposit auto-fills "Got back $"
-        out["deposit_received"] = round(deposit_received, 2)
     return out
+
+
+def _apply_trip_legs(summaries, out):
+    """Attach durable leg metadata without changing the parent trip calculation.
+
+    Explicit transaction assignments win. An empty assignment is a durable
+    "unassigned" override. Otherwise an optional non-overlapping date range
+    supplies the default, including for transactions imported after a leg was
+    created. Reconciliation groups inherit one leg as a unit.
+    """
+    definitions = load_json(RULES / "trip_legs.json", {})
+    assignments = load_json(RULES / "trip_leg_members.json", {})
+    if not isinstance(definitions, dict):
+        definitions = {}
+    if not isinstance(assignments, dict):
+        assignments = {}
+
+    for txn in out:
+        txn.pop("trip_leg_id", None)
+        txn.pop("trip_leg_name", None)
+
+    by_trip = defaultdict(list)
+    for txn in out:
+        if txn.get("trip_id"):
+            by_trip[str(txn["trip_id"])].append(txn)
+
+    for summary in summaries:
+        trip_id = str(summary["id"])
+        records = definitions.get(trip_id, [])
+        if not isinstance(records, list):
+            records = []
+        records = [
+            leg for leg in records
+            if isinstance(leg, dict)
+            and isinstance(leg.get("id"), str)
+            and isinstance(leg.get("name"), str)
+            and leg["id"] and leg["name"]
+        ]
+        valid = {leg["id"]: leg for leg in records}
+        members = by_trip.get(trip_id, [])
+
+        def dated_leg(txn):
+            date = str(txn.get("date") or "")
+            matches = [
+                leg["id"] for leg in records
+                if leg.get("start") and leg.get("end")
+                and str(leg["start"]) <= date <= str(leg["end"])
+            ]
+            return matches[0] if len(matches) == 1 else ""
+
+        grouped = defaultdict(list)
+        plain = []
+        for txn in members:
+            if txn.get("group_id"):
+                grouped[str(txn["group_id"])].append(txn)
+            else:
+                plain.append(txn)
+
+        resolved = {}
+        for txn in plain:
+            txn_id = str(txn["id"])
+            if txn_id in assignments:
+                leg_id = str(assignments.get(txn_id) or "")
+            else:
+                leg_id = dated_leg(txn)
+            if leg_id in valid:
+                resolved[txn_id] = leg_id
+
+        for siblings in grouped.values():
+            explicit = [
+                str(assignments.get(str(txn["id"])) or "")
+                for txn in siblings
+                if str(txn["id"]) in assignments
+            ]
+            explicit_valid = {leg_id for leg_id in explicit if leg_id in valid}
+            if len(explicit_valid) == 1:
+                leg_id = next(iter(explicit_valid))
+            elif explicit and not explicit_valid:
+                leg_id = ""
+            else:
+                dated = {dated_leg(txn) for txn in siblings}
+                dated.discard("")
+                leg_id = next(iter(dated)) if len(dated) == 1 else ""
+            if leg_id:
+                for txn in siblings:
+                    resolved[str(txn["id"])] = leg_id
+
+        for txn in members:
+            leg_id = resolved.get(str(txn["id"]))
+            if leg_id:
+                txn["trip_leg_id"] = leg_id
+                txn["trip_leg_name"] = valid[leg_id]["name"]
+
+        leg_summaries = []
+        for leg in records:
+            leg_members = [
+                txn for txn in members
+                if resolved.get(str(txn["id"])) == leg["id"]
+            ]
+            financials = _trip_financials(leg_members)
+            if leg.get("start") and leg.get("end"):
+                financials["start"] = leg["start"]
+                financials["end"] = leg["end"]
+            leg_summaries.append({
+                "id": leg["id"],
+                "name": leg["name"],
+                **financials,
+            })
+        summary["legs"] = leg_summaries
+        unassigned = [
+            txn for txn in members if str(txn["id"]) not in resolved
+        ]
+        summary["unassigned"] = _trip_financials(unassigned)
 
 
 # Days of separation that end one auto-clustered trip and start the next.
@@ -783,6 +911,8 @@ def cluster_trips(out):
             continue
         summary.append(_trip_summary(_auto_trip_id(cl["members"]),
                                      _name_cluster(cl), cl["members"]))
+
+    _apply_trip_legs(summary, out)
 
     # attach the reimbursement each trip was actually paid back (for reconciling
     # against what's marked reimbursed in the UI).
